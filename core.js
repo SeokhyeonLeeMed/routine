@@ -6,6 +6,9 @@
 //   log[날짜][열쇠] = { n: 한 횟수(체크는 1, 운동은 끝낸 세트 수), t: 바꾼 시각 }
 //   log[날짜]._major = { v: [과목 id] 또는 null(되돌림), t }   그날 전공 수업 과목을 손으로 바꾼 것
 //   log[날짜]._sum = { due, done, cats: {cat: [done, due]} }   그날 요약(기록 화면이 쓴다, 설정이 바뀌어도 지난날은 그대로)
+//   log[날짜]["_td/<id>"] = { title, cat, tag, c: 만든 시각, t, del }   그날만 하는 할 일(오늘 화면에서 추가). cat = 분류 id(그 분류 카드에 들어감) 또는 "",
+//                                                                      tag = 직접 지은 이름표 또는 "". 지우면 del: true(두 기기 합치기에서 되살아나지 않게)
+//   log[날짜]["_tk/<id>"] = { n, t }   그 할 일의 체크. 할 일 하나 = 루틴 하나로 센다(분류 없는 것은 cats._todo)
 // 달력(cal) = { from, to, days: { 날짜: [과목 id] } }   iCloud 시간표(_tools/calendar_sync.py)
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
@@ -52,6 +55,16 @@
     return { id: sid, s: r.sessions[sid] };
   }
 
+  // 그날만 하는 할 일 목록(만든 순서)
+  function todosOn(log, dk) {
+    var L = log && log[dk], out = [];
+    if (!L) return out;
+    for (var k in L) if (k.slice(0, 4) === "_td/" && L[k] && !L[k].del && L[k].title) out.push(Object.assign({ id: k.slice(4) }, L[k]));
+    out.sort(function (a, b) { return (a.c || 0) - (b.c || 0) || (a.id < b.id ? -1 : 1); });
+    return out;
+  }
+  function hasCat(cfg, id) { return !!id && (cfg.cats || []).some(function (c) { return c.id === id; }); }
+
   // 그날 해야 할 루틴 목록. 각 루틴: { r, groups:[{id, title, items:[{key,t,need,hint,link,ex,reps,idx}]}], min, rest, session }
   function dueFor(cfg, cal, log, dk) {
     var out = [];
@@ -83,6 +96,11 @@
         return;
       }
       out.push({ r: r, min: r.kind === "any" ? Math.max(1, +r.min || 1) : 0, groups: [{ id: "_", title: null, items: items.map(function (it, i) { return mk("_", it, i); }) }] });
+    });
+    todosOn(log, dk).forEach(function (td) {
+      var cat = hasCat(cfg, td.cat) ? td.cat : "_todo";
+      out.push({ r: { id: "_td", kind: "todo", cat: cat, title: td.title, tag: cat === "_todo" ? (td.tag || "") : "" }, todo: td,
+        groups: [{ id: "_", title: null, items: [{ key: "_tk/" + td.id, id: td.id, t: td.title, need: 1, idx: 0 }] }] });
     });
     return out;
   }
@@ -136,6 +154,21 @@
     });
     return out;
   }
+  // 합친 뒤, 양쪽 어느 한쪽과도 칸이 다른 날(두 기기가 같은 날을 고침)은 그날 요약을 다시 계산한다.
+  // 요약 시각은 그날 칸·양쪽 요약 중 가장 늦은 시각 — 두 기기가 같은 값을 만들어 서로 다시 올리지 않는다. 고친 날 수를 돌려준다
+  function cellsOf(L) { var o = {}; if (L) for (var k in L) if (k !== "_sum") o[k] = L[k]; return JSON.stringify(o, Object.keys(o).sort()); }
+  function freshenSums(cfg, cal, log, a, b) {
+    var n = 0;
+    for (var dk in log) {
+      var L = log[dk], m = cellsOf(L);
+      if (m === cellsOf(a && a[dk]) || m === cellsOf(b && b[dk])) continue;
+      var mx = 0;
+      [L, a && a[dk], b && b[dk]].forEach(function (X) { if (X) for (var k in X) if (X[k] && (X[k].t || 0) > mx) mx = X[k].t; });
+      L._sum = Object.assign(summary(cfg, cal, log, dk), { t: mx });
+      n++;
+    }
+    return n;
+  }
   function mergeState(a, b) {
     if (!a) return b; if (!b) return a;
     var cfg = (a.cfg && b.cfg) ? ((a.cfg.upd || 0) >= (b.cfg.upd || 0) ? a.cfg : b.cfg) : (a.cfg || b.cfg);
@@ -151,14 +184,16 @@
   // 알림 문구
   function shortSubj(name) { return name.replace(/사회적 뇌와 인간 행동/, "사뇌인").replace(/의과학연구기초III?/, "의과연"); }
   function planText(cfg, cal, log, dk, lib) {
-    var parts = [];
+    var parts = [], tds = [];
     dueFor(cfg, cal, log, dk).forEach(function (D) {
       if (D.rest) return;
+      if (D.r.kind === "todo") { tds.push(D.r.title); return; }
       if (D.r.kind === "steps" || (D.r.when && D.r.when.type === "major")) parts.push(D.r.title + ": " + D.groups.map(function (g) { return shortSubj(g.title || ""); }).join("·"));
       else if (D.r.kind === "workout") parts.push(D.r.title + " " + D.session.s.name + (D.min ? "(" + D.min + "개 이상)" : ""));
       else if (D.r.kind === "any") parts.push(D.r.title + " " + D.min + "개 이상");
       else parts.push(D.r.title);
     });
+    if (tds.length) parts.push("할 일 " + tds.join("·"));
     return parts.length ? parts.join(" · ") : "오늘은 정해진 루틴이 없습니다.";
   }
   function leftText(cfg, cal, log, dk, lib) {
@@ -198,8 +233,8 @@
   return {
     WD: WD, dkey: dkey, wday: wday, addDays: addDays, nowMin: nowMin, hm: hm, label: label,
     subjById: subjById, majorsOn: majorsOn, majorSource: majorSource, sessionOf: sessionOf,
-    dueFor: dueFor, status: status, summary: summary, nOf: nOf,
-    mergeLog: mergeLog, mergeState: mergeState, exName: exName,
+    dueFor: dueFor, todosOn: todosOn, status: status, summary: summary, nOf: nOf,
+    mergeLog: mergeLog, mergeState: mergeState, freshenSums: freshenSums, exName: exName,
     planText: planText, leftText: leftText, dueSlots: dueSlots, shortSubj: shortSubj
   };
 });
