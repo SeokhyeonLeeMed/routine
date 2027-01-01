@@ -201,6 +201,29 @@ body.playing main { max-width: none; padding: 0; }
 .fin .big { background: #fff; color: var(--field); } .fin .big.alt { background: rgba(255,255,255,.18); color: #fff; }
 .advc { display: flex; align-items: center; gap: 12px; padding: 14px 0; border-top: 1px solid rgba(255,255,255,.35); } .advc div { flex: 1; } .advc b, .advc span { display: block; } .advc span { font-size: 15px; } .advc button { border: 0; border-radius: 12px; min-height: 48px; padding: 0 16px; background: #fff; color: var(--field); font-weight: 800; cursor: pointer; }
 
+/* 운동 화면의 근육 보기 */
+.gseg { display: flex; flex: none; padding: 3px; margin-bottom: 10px; border-radius: 12px; background: rgba(0,0,0,.2); }
+.gseg button { min-width: 76px; min-height: 40px; border: 0; border-radius: 9px; background: none; color: inherit; font-size: 15px; font-weight: 700; cursor: pointer; }
+.gseg button[aria-pressed="true"] { background: #fff; color: #171314; }
+.gfig { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; max-width: 100%; }
+.gmus { display: none; width: 100%; max-width: 720px; flex-direction: column; flex: 1; min-height: 0; }
+.play.mus .gmus { display: flex; } .play.mus .gfig, .play.howon .gfig { display: none; }
+.ghow { display: none; width: 100%; max-width: 720px; background: var(--bg); color: var(--ink); border-radius: 16px; padding: 16px 18px; font-size: 16px; line-height: 1.5; text-align: left; }
+.play.howon .ghow { display: block; margin: auto 0; }
+.ghow ol { margin: 0; padding: 0; list-style: none; counter-reset: h; display: grid; gap: 10px; } .ghow li { counter-increment: h; display: grid; grid-template-columns: 26px 1fr; word-break: keep-all; } .ghow li::before { content: counter(h); font-weight: 850; color: var(--ex); }
+.ghow p, .pclock .ghow p { margin: 0; font-size: 15px; font-weight: 400; word-break: keep-all; } .ghow p b, .pclock .ghow p b { display: block; font-size: 15px; line-height: 1.5; font-weight: 800; letter-spacing: 0; }
+.pclock .ghow p.tip, .ghow p.tip { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); } .pclock .ghow p.warn, .ghow p.warn { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
+.play.mus .pfig, .play.howon .pfig { padding: 0 12px 10px; } .play.mus .pclock, .play.howon .pclock { padding: 0 12px 16px; }
+.ghost3d { flex: 1; position: relative; min-height: clamp(200px, 34vh, 420px); }
+.ghost3d .v3d { position: absolute; inset: 0; height: auto; min-height: 0; margin: 0; color: var(--ink); }
+.ghost3d .v3d-legend { display: none; } .ghost3d .v3d-tag { bottom: 10px; }
+.gchips { display: flex; gap: 6px; align-items: center; overflow-x: auto; margin: 8px -12px 0; padding: 0 12px; scrollbar-width: none; flex: none; } .gchips::-webkit-scrollbar { display: none; }
+.gchips button { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.gchips button { min-height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: rgba(0,0,0,.2); color: inherit; cursor: pointer; }
+.gchips button[aria-pressed="true"] { background: #fff; color: #171314; }
+.gchips i { width: 11px; height: 11px; border-radius: 3px; box-shadow: 0 0 0 1.5px #fff; } .gchips i.pri { background: var(--m-pri); } .gchips i.sec { background: var(--m-sec); }
+.play.mus #goT, .play.howon #goT { font-size: 64px; } .play.mus .two2, .play.howon .two2 { margin-top: 12px; }
+
 /* 일반 카드·목록 */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin-bottom: 16px; }
 .card h2 { font-size: 19px; margin: 0 0 8px; font-weight: 800; letter-spacing: -.01em; }

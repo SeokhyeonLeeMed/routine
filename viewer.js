@@ -199,7 +199,7 @@ export async function mount(el, opts) {
     renderer.setSize(w, h, false);
     renderer.domElement.style.width = w + "px"; renderer.domElement.style.height = h + "px";
     camera.aspect = w / h; camera.updateProjectionMatrix();
-    kick();
+    render(); // 크기를 바꾸면 그림이 지워지므로 바로 그린다
   }
   const ro = new ResizeObserver(size);
   ro.observe(el);

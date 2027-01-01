@@ -86,10 +86,16 @@
       if (c.exLv.close_pushup > 1) c.exLv.close_pushup--;
       c.mig.noKnee = 1; ch = true;
     }
+    if (!c.mig.benchSplit) { if (c.exLv.split_squat > 0) c.exLv.split_squat--; c.mig.benchSplit = 1; ch = true; }
     return ch;
   }
+  // 2027-01-02 불가리안 스플릿 스쿼트에서 '뒷발을 바닥에' 단계를 없앰(0번이 '뒷발을 의자에'가 됨). 그 단계로 적힌 기록은 지금 단계와 섞이지 않게 -1로 둔다
+  function oldSplit(log) {
+    for (var dk in log) for (var k in log[dk]) if (/\/split_squat(_\d+)?$/.test(k)) { var c = log[dk][k]; if (c && c.r && !c.lv && c.t <= 1798823160469) { c.lv = -1; c.t++; } }
+    return log;
+  }
   migrate(ST.cfg);
-  ST.log = ST.log || {};
+  ST.log = oldSplit(ST.log || {});
 
   function cfg() { return ST.cfg; }
   function exOf(id) { return (cfg().customEx && cfg().customEx[id]) || LIB.exercises[id] || null; }
@@ -109,6 +115,7 @@
   // 운동 단계
   function levelsOf(id) { var e = exOf(id); return e && e.levels && e.levels.length ? e.levels : null; }
   function lvOf(id) { var L = levelsOf(id); if (!L) return 0; var v = cfg().exLv && cfg().exLv[id]; if (v == null) v = exOf(id).lv0 || 0; return Math.max(0, Math.min(L.length - 1, v)); }
+  function tipOf(id) { var e = exOf(id); return e && e.lvTip && e.lvTip[lvOf(id)] || ""; }
   function setLv(id, v) { cfg().exLv = cfg().exLv || {}; cfg().exLv[id] = v; saveCfg(); }
   function adviceOf(id) { var L = levelsOf(id); return L ? C.advice(cfg(), ST.log, id, lvOf(id), L.length) : null; }
   function figOf(id, live) { return FIG.svg(id, { live: !!live, lv: levelsOf(id) ? lvOf(id) : null }); }
@@ -197,7 +204,7 @@
         var merged = remote ? C.mergeState(ST, clone(remote)) : ST;
         if (migrate(merged.cfg)) merged.cfg.upd = Date.now();
         if (remote) C.freshenSums(merged.cfg, CAL, merged.log, ST.log, remote.log);
-        ST = merged; saveLocal();
+        ST = merged; oldSplit(ST.log); saveLocal();
         if (row && remoteStr === JSON.stringify(merged)) return;
         return writeRow(P.state, merged, row ? row.ver : null).then(function (v) {
           if (v == null) { if (++tries < 4) return attempt(); throw new Error("다른 기기와 동시에 저장하는 중입니다."); }
@@ -650,12 +657,13 @@
   function closeViewer() { if (VIEWER) { try { VIEWER.dispose(); } catch (e) {} VIEWER = null; } }
   function openViewer(el, opts) {
     var token = {};
-    VIEWER = { dispose: function () { token.dead = true; }, set: function () {} };
+    VIEWER = { dispose: function () { token.dead = true; }, set: function (o) { token.next = o; } }; // 불러오는 동안 고른 근육은 다 불러온 뒤 칠한다
     import("./viewer.js").then(function (m) {
       if (token.dead || !el.isConnected) return;
       return m.mount(el, Object.assign({ lib: viewLib() }, opts)).then(function (v) {
         if (token.dead) { v.dispose(); return; }
         VIEWER = v;
+        if (token.next) v.set(token.next);
       });
     }).catch(function (e) { el.innerHTML = '<div class="v3d-load">3D 보기를 열지 못했습니다' + (e && e.message ? " (" + esc(e.message) + ")" : "") + ".</div>"; });
   }
@@ -681,7 +689,7 @@
     var has3d = (e.primary && e.primary.length) || (e.secondary && e.secondary.length), L = levelsOf(id), lv = lvOf(id), adv = adviceOf(id);
     var h = '<p class="lead"><b class="en">' + esc(e.en || "") + "</b>" + (e.perSide ? " · 좌우 각각" : "") + '</p><div class="exgrid"><div>';
     if (FIG.has(id)) h += '<div class="figbox">' + figOf(id, true) + (FIG.top(id) ? "<small>위에서 본 모습</small>" : "") + "</div>";
-    h += '<div class="card"><h2>이렇게 합니다</h2><ol class="how">' + (e.how || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ol>" +
+    h += '<div class="card"><h2>이렇게 합니다</h2>' + (tipOf(id) ? '<p style="margin:0 0 10px"><b>' + esc(L[lv]) + "</b><br>" + esc(tipOf(id)) + "</p>" : "") + '<ol class="how">' + (e.how || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ol>" +
       (e.caution ? '<p class="caution"><b>주의</b> ' + esc(e.caution) + "</p>" : "") + (e.rest ? '<p class="small muted" style="margin:10px 0 0">세트 사이에 ' + e.rest + "초 쉽니다.</p>" : "") + "</div>";
     // 오늘 이 운동을 하는 날이면 세트 체크
     var dk = qs && qs.get("d"), rid = qs && qs.get("r"), sid = qs && qs.get("s");
@@ -699,7 +707,7 @@
         return '<button data-act="lv" data-i="' + i + '" aria-pressed="' + (i === lv) + '">' + esc(t) + (adv && i === lv + (adv === "up" ? 1 : -1) ? "<em>추천</em>" : "") + "</button>";
       }).join("") + "</div></div>";
       var hs = C.exHistory(cfg(), ST.log, id).slice(-6).reverse();
-      if (hs.length) { var u = /hold/.test(e.kind) ? "초" : "회"; h += '<div class="card"><h2>지난 기록</h2><div class="list">' + hs.map(function (x) { return '<div class="li"><div class="grow"><div class="t">' + x.r.map(function (v) { return v + u; }).join(" · ") + '</div><div class="h">' + esc(L[x.lv] || "") + '</div></div><span class="small muted">' + esc(C.label(x.dk)) + "</span></div>"; }).join("") + "</div></div>"; }
+      if (hs.length) { var u = /hold/.test(e.kind) ? "초" : "회"; h += '<div class="card"><h2>지난 기록</h2><div class="list">' + hs.map(function (x) { return '<div class="li"><div class="grow"><div class="t">' + x.r.map(function (v) { return v + u; }).join(" · ") + '</div><div class="h">' + esc(x.lv < 0 ? "뒷발을 바닥에" : L[x.lv] || "") + '</div></div><span class="small muted">' + esc(C.label(x.dk)) + "</span></div>"; }).join("") + "</div></div>"; }
     } else if (e.easier || e.harder) h += '<div class="card"><dl class="kv">' + (e.easier ? "<dt>쉽게</dt><dd>" + esc(e.easier) + "</dd>" : "") + (e.harder ? "<dt>어렵게</dt><dd>" + esc(e.harder) + "</dd>" : "") + "</dl></div>";
     if (e.sub) {
       h += '<div class="card"><h2>순서</h2><div class="list">' + e.sub.map(function (sid2) {
@@ -874,7 +882,7 @@
     var back = dk === C.dkey() ? "#/" : "#/day/" + dk;
     setTop("운동", back, "today");
     document.body.classList.add("playing");
-    GO = { idx: -1, rest: 0, hold: 0, val: null, t0: Date.now(), skip: {}, iv: setInterval(tick, 200) };
+    GO = { idx: -1, rest: 0, hold: 0, val: null, tab: lsGet("rt_go_tab") || "fig", t0: Date.now(), skip: {}, iv: setInterval(tick, 200) };
     wake();
     function nOf(it) { return C.nOf(ST.log, dk, it.key); }
     function pickNext(its, from) { for (var i = 0; i < its.length; i++) { var k = (from + i) % its.length; if (nOf(its[k]) < its[k].need && !GO.skip[its[k].key]) return k; } return -1; }
@@ -882,14 +890,41 @@
       return '<div class="segs">' + its.map(function (it, i) { return '<button data-go="jump" data-i="' + i + '" class="' + (i === GO.idx ? "on" : "") + '" aria-label="' + esc(it.t || (exOf(it.ex) || {}).name) + " " + nOf(it) + "/" + it.need + '"><i style="width:' + Math.min(100, nOf(it) / it.need * 100) + '%"></i></button>'; }).join("") + "</div>";
     }
     function head(its) { return '<div class="ptop"><a href="' + back + '" class="x" aria-label="나가기">' + ICON.x + "</a>" + bars(its) + "</div>"; }
+    // 동작 그림 · 근육 3D · 설명. 세트마다 화면을 새로 그려도 3D는 한 번만 만들어 옮겨 붙인다(GO.host). 고른 쪽은 이 기기에 남는다
+    function hasMus(e) { return !!((e.primary || []).length || (e.secondary || []).length); }
+    function swap(e, first) {
+      return hasMus(e) ? '<div class="gseg" role="group" aria-label="보기"><button data-go="fig">' + first + '</button><button data-go="mus">근육</button><button data-go="how">설명</button></div>' : "";
+    }
+    function howBox(id, e) {
+      var tip = tipOf(id);
+      return '<div class="ghow">' + (tip ? '<p class="tip"><b>' + esc(levelsOf(id)[lvOf(id)]) + "</b>" + esc(tip) + "</p>" : "") + "<ol>" + (e.how || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ol>" + (e.caution ? '<p class="warn"><b>주의</b>' + esc(e.caution) + "</p>" : "") + "</div>";
+    }
+    function musBox(e) {
+      var chip = function (cls) { return function (id) { var m = LIB.muscles[id], n = GROUP_EN[id] || m && m.en; return n ? '<button class="en" data-go="solo" data-id="' + id + '"><i class="' + cls + '"></i>' + esc(n) + "</button>" : ""; }; };
+      return '<div class="gmus"><div class="ghost3d"></div><div class="gchips">' + (e.primary || []).map(chip("pri")).join("") + (e.secondary || []).map(chip("sec")).join("") + "</div></div>";
+    }
+    function showMus() {
+      var box = main.querySelector(".play"), slot = main.querySelector(".ghost3d"), e = exOf(plan().groups[0].items[GO.idx].ex) || {}, tab = hasMus(e) ? GO.tab : "fig", on = tab === "mus";
+      box.classList.toggle("mus", on); box.classList.toggle("howon", tab === "how");
+      main.querySelectorAll(".gseg button").forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.go === tab); });
+      if (GO.host && slot && GO.host.parentNode !== slot) slot.appendChild(GO.host);
+      if (!on) return;
+      var id = plan().groups[0].items[GO.idx].ex;
+      if (GO.soloEx !== id) { GO.solo = null; GO.soloEx = id; }
+      main.querySelectorAll("[data-go=solo]").forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.id === GO.solo); });
+      var want = id + "/" + (GO.solo || ""), o = GO.solo ? { primary: [GO.solo], secondary: [] } : { primary: e.primary || [], secondary: e.secondary || [] };
+      if (!GO.host) { GO.host = document.createElement("div"); GO.host.className = "v3d"; slot.appendChild(GO.host); openViewer(GO.host, o); }
+      else if (GO.shown !== want && VIEWER) VIEWER.set(o);
+      GO.shown = want;
+    }
     function draw() {
       var D = plan(), its = D.groups[0].items, h;
       if (GO.idx < 0 || nOf(its[GO.idx]) >= its[GO.idx].need || GO.skip[its[GO.idx].key]) { GO.idx = pickNext(its, Math.max(0, GO.idx)); GO.val = null; }
       if (GO.idx < 0) { finish(D); return; }
       var it = its[GO.idx], e = exOf(it.ex) || { name: it.ex, how: [] }, n = nOf(it), p = C.parseReps(it.reps), L = levelsOf(it.ex), name = it.t || e.name, lvl = L ? L[lvOf(it.ex)] : "";
-      var figH = '<div class="pfig">' + figOf(it.ex, true) + (FIG.top(it.ex) ? "<small>위에서 본 모습</small>" : "") + "</div>";
+      var figH = '<div class="pfig">' + swap(e, "동작") + '<div class="gfig">' + figOf(it.ex, true) + (FIG.top(it.ex) ? "<small>위에서 본 모습</small>" : "") + "</div>" + (hasMus(e) ? musBox(e) + howBox(it.ex, e) : '<div class="gmus"><div class="ghost3d"></div></div>') + "</div>";
       if (GO.rest) {
-        h = '<div class="play resting">' + head(its) + '<div class="pclock"><p>쉬는 시간</p><b id="goT"></b><div class="two2"><button data-go="more">+15초</button><button data-go="skiprest">바로 시작</button></div></div>' +
+        h = '<div class="play resting">' + head(its) + '<div class="pclock">' + swap(e, "시간") + '<p>쉬는 시간</p><b id="goT"></b>' + musBox(e) + howBox(it.ex, e) + '<div class="two2"><button data-go="more">+15초</button><button data-go="skiprest">바로 시작</button></div></div>' +
           '<div class="pbot"><div class="nx"><span class="th">' + figOf(it.ex) + "</span><div><small>다음</small><b>" + esc(name) + " " + (n + 1) + "세트</b><span>" + esc(dot([it.reps, lvl])) + "</span></div></div></div></div>";
       } else if (e.kind === "warmup") {
         h = '<div class="play">' + head(its) + figH + '<div class="pbot"><h2>' + esc(name) + '</h2><ol class="how">' + e.how.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + '</ol><button class="big" data-go="warm">준비 운동 끝</button></div></div>';
@@ -900,9 +935,9 @@
           '<p class="tgt"><b>' + (n + 1) + "/" + it.need + "세트</b> " + esc(it.reps) + (prev ? '<span>지난번 ' + prev.r.join(" · ") + "</span>" : "") + "</p>" +
           '<div class="stepper"><button data-go="dec" aria-label="줄이기">−</button><output id="goV" aria-live="polite"><b>' + GO.val + "</b>" + (p.unit || "회") + '</output><button data-go="inc" aria-label="늘리기">+</button></div>' +
           (hold ? '<button class="big alt" data-go="hold" id="goH">시간 재기 시작</button>' : "") +
-          '<button class="big" data-go="done">세트 완료</button><p class="cue">' + esc(e.perSide ? "왼쪽과 오른쪽을 모두 한 뒤 누르고, 적은 쪽을 적습니다." : e.caution || "") + '</p><button class="lnk" data-go="skip">이 운동 건너뛰기</button></div></div>';
+          '<button class="big" data-go="done">세트 완료</button><p class="cue">' + esc(e.perSide ? "왼쪽과 오른쪽을 모두 한 뒤 누릅니다. 양쪽 횟수가 다르면 더 적은 횟수로 기록합니다." : e.caution || "") + '</p><button class="lnk" data-go="skip">이 운동 건너뛰기</button></div></div>';
       }
-      main.innerHTML = h; FIG.play(main); tick();
+      main.innerHTML = h; showMus(); FIG.play(main); tick();
     }
     function tick() {
       if (!GO) return;
@@ -919,7 +954,7 @@
     function stopHold() { if (GO.hold) { GO.val = Math.max(1, Math.floor((Date.now() - GO.hold) / 1000)); GO.hold = 0; GO.rang = 0; } }
     function showV() { var b = document.getElementById("goV"); if (b) b.firstChild.textContent = GO.val; }
     function finish(D) {
-      clearInterval(GO.iv);
+      clearInterval(GO.iv); closeViewer(); GO.host = null;
       var its = D.groups[0].items, st = C.status(D, ST.log, dk), sets = 0, adv = [];
       its.forEach(function (it) { var e = exOf(it.ex); if (e && e.kind !== "warmup") sets += nOf(it); var a = adviceOf(it.ex); if (a) adv.push({ id: it.ex, a: a }); });
       var mins = Math.round((Date.now() - GO.t0) / 60000);
@@ -932,7 +967,9 @@
       var a = b.dataset.go, D = plan(), its = D.groups[0].items, it = its[GO.idx];
       if (!AC && window.AudioContext) { try { AC = new AudioContext(); } catch (e) {} }
       if (AC && AC.state === "suspended") AC.resume();
-      if (a === "warm") { setN(dk, it.key, it.need); draw(); }
+      if (a === "fig" || a === "mus" || a === "how") { GO.tab = a; lsSet("rt_go_tab", a); showMus(); } // 화면을 새로 그리지 않아 재던 시간이 이어진다
+      else if (a === "solo") { GO.solo = GO.solo === b.dataset.id ? null : b.dataset.id; showMus(); }
+      else if (a === "warm") { setN(dk, it.key, it.need); draw(); }
       else if (a === "inc" || a === "dec") { stopHold(); var step = C.parseReps(it.reps).unit === "초" ? 5 : 1; GO.val = Math.max(1, GO.val + (a === "inc" ? step : -step)); showV(); var hb = document.getElementById("goH"); if (hb) hb.textContent = "시간 재기 시작"; }
       else if (a === "hold") { if (GO.hold) { stopHold(); showV(); b.textContent = "다시 재기"; } else { GO.hold = Date.now(); GO.rang = 0; b.textContent = "멈추기"; tick(); } }
       else if (a === "done") {
