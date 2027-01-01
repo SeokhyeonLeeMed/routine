@@ -4,6 +4,9 @@
 // 상태(state) = { cfg, log, upd }
 //   cfg: 설정(data/defaults.js 모양 — 루틴·과목·알림)
 //   log[날짜][열쇠] = { n: 한 횟수(체크는 1, 운동은 끝낸 세트 수), t: 바꾼 시각 }
+//     운동 칸에는 r: [세트마다 한 횟수·초], lv: 그때 단계, g: [목표 아래, 위]도 있다(운동 시작 화면에서 적은 것 — 단계 올리기 판단에 쓴다)
+//   log[날짜]["_ses/<루틴>"] = { v: 세션 id 또는 null, t }   그날 세션을 바꾼 것(못 한 날 만회 등)
+//   log[날짜]["_mini/<루틴>"] = { v: 1 또는 0, t }          그날은 짧은 버전
 //   log[날짜]._major = { v: [과목 id] 또는 null(되돌림), t }   그날 전공 수업 과목을 손으로 바꾼 것
 //   log[날짜]._sum = { due, done, cats: {cat: [done, due]} }   그날 요약(기록 화면이 쓴다, 설정이 바뀌어도 지난날은 그대로)
 //   log[날짜]["_td/<id>"] = { title, cat, tag, c: 만든 시각, t, del }   그날만 하는 할 일(오늘 화면에서 추가). cat = 분류 id(그 분류 카드에 들어감) 또는 "",
@@ -49,10 +52,53 @@
     return true; // daily, major(과목 판정은 아래에서)
   }
 
-  function sessionOf(r, dk) {
-    var sid = r.week ? r.week[wday(dk)] : null;
+  // 그날 세션: 손으로 바꾼 것 > 요일표
+  function sessionOf(r, dk, log) {
+    var o = log && log[dk] && log[dk]["_ses/" + r.id];
+    var sid = o && o.v && r.sessions && r.sessions[o.v] ? o.v : r.week ? r.week[wday(dk)] : null;
     if (!sid || !r.sessions || !r.sessions[sid]) return null;
     return { id: sid, s: r.sessions[sid] };
+  }
+  function isStrength(s) { return !!(s && s.items && s.items.length && !s.any); }
+  function miniOn(r, dk, log) { var o = log && log[dk] && log[dk]["_mini/" + r.id]; return !!(o && o.v); }
+  function rampOn(r, dk) { return !!(r.ramp && dk >= (r.from || "") && dk < r.ramp.until); }
+  function monday(dk) { return addDays(dk, -((wday(dk) + 6) % 7)); }
+
+  // "한 다리 8–10회" → { lo: 8, hi: 10, unit: "회" }
+  function parseReps(t) {
+    var m = /(\d+)\s*(?:[–~-]\s*(\d+))?\s*(회|초|분)/.exec(t || "");
+    return m ? { lo: +m[1], hi: +(m[2] || m[1]), unit: m[3] } : { lo: 1, hi: 1, unit: "" };
+  }
+  // 걸리는 시간(분) 어림: 1회 3초(Y·T는 두 동작), 좌우 따로면 두 배, 세트 사이 쉬는 시간 포함
+  function estimate(items, lib) {
+    var s = 0;
+    items.forEach(function (it) {
+      var p = parseReps(it.reps), e = lib && lib.exercises && lib.exercises[it.ex] || {};
+      if (p.unit === "분") { s += p.lo * 60 * it.need; return; }
+      var w = (p.unit === "초" ? p.hi : p.hi * 3) * (e.perSide || /Y·T/.test(it.reps || "") ? 2 : 1);
+      s += it.need * (w + (e.rest || 0));
+    });
+    return Math.max(1, Math.round(s / 60));
+  }
+  // 운동 하나의 지난 기록(횟수를 적은 것만, 오래된 것부터)
+  function exHistory(cfg, log, ex) {
+    var out = [], ids = {};
+    (cfg.routines || []).forEach(function (r) { if (r.kind === "workout") ids[r.id] = 1; });
+    Object.keys(log || {}).sort().forEach(function (dk) {
+      Object.keys(log[dk]).forEach(function (k) {
+        var p = k.split("/"), c = log[dk][k];
+        if (p.length === 3 && ids[p[0]] && p[2].replace(/_\d+$/, "") === ex && c && c.n > 0 && c.r && c.r.length) out.push({ dk: dk, r: c.r, lv: c.lv || 0, g: c.g || [0, 0], t: c.t || 0 });
+      });
+    });
+    return out;
+  }
+  // 지금 단계에서 최근 두 번: 모든 세트가 목표 위쪽이면 "up", 첫 세트부터 목표 아래면 "down"
+  function advice(cfg, log, ex, lv, count) {
+    var h = exHistory(cfg, log, ex).filter(function (x) { return x.r.length >= 2; }).slice(-2);
+    if (h.length < 2 || h[0].lv !== lv || h[1].lv !== lv) return null;
+    if (lv < count - 1 && h.every(function (x) { return x.g[1] > 0 && x.r.every(function (v) { return v >= x.g[1]; }); })) return "up";
+    if (lv > 0 && h.every(function (x) { return x.r[0] < x.g[0]; })) return "down";
+    return null;
   }
 
   // 그날만 하는 할 일 목록(만든 순서)
@@ -75,14 +121,19 @@
         return { key: r.id + "/" + gid + "/" + it.id, id: it.id, t: it.t, need: 1, hint: it.hint, link: it.link, idx: i };
       };
       if (r.kind === "workout") {
-        var se = sessionOf(r, dk);
+        var se = sessionOf(r, dk, log);
         if (!se) return;
+        var str = isStrength(se.s), mini = str && miniOn(r, dk, log), cap = str && rampOn(r, dk) ? r.ramp.sets : 0;
+        if (mini) cap = 2;
+        var hasMini = (se.s.items || []).some(function (it) { return it.mini; });
         var seen = {};
         var its = (se.s.items || []).map(function (it, i) {
           var id = it.ex; if (seen[id]) id = it.ex + "_" + i; seen[id] = 1;
-          return { key: r.id + "/" + se.id + "/" + id, id: id, ex: it.ex, t: it.t || null, need: Math.max(1, +it.sets || 1), reps: it.reps, idx: i };
+          var need = Math.max(1, +it.sets || 1);
+          return { key: r.id + "/" + se.id + "/" + id, id: id, ex: it.ex, t: it.t || null, need: cap ? Math.min(need, cap) : need, reps: it.reps, idx: i, mini: it.mini };
         });
-        out.push({ r: r, session: se, rest: !its.length, min: se.s.any || 0, groups: [{ id: se.id, title: se.s.name, items: its }] });
+        if (mini) its = hasMini ? its.filter(function (it) { return it.mini; }) : its.filter(function (it) { return it.ex !== "warmup"; }).slice(0, 3);
+        out.push({ r: r, session: se, strength: str, mini: mini, ramp: str && !mini && rampOn(r, dk), rest: !its.length, min: se.s.any || 0, groups: [{ id: se.id, title: se.s.name, items: its }] });
         return;
       }
       if (r.when && r.when.type === "major") {
@@ -218,6 +269,31 @@
     return parts.join(" · ");
   }
 
+  // 운동할 시각 알림: 근력 날이고 아직 안 끝냈을 때만
+  function exText(cfg, cal, log, dk, lib) {
+    var parts = [];
+    dueFor(cfg, cal, log, dk).forEach(function (D) {
+      if (!D.strength || D.rest) return;
+      var st = status(D, log, dk); if (st.complete) return;
+      parts.push(D.session.s.name + " · 운동 " + D.groups[0].items.length + "가지" + (st.done ? " 중 " + st.done + "가지 완료" : "") + ". 시간이 없으면 짧은 버전만 하십시오.");
+    });
+    return parts.join(" ");
+  }
+
+  // 지난 세션 만회: 이번 주(월~) 어제까지의 근력 세션 중 이번 주에 한 번도 못 끝낸 것. 어제 근력을 했으면 쉬는 게 먼저라 비운다
+  function missed(cfg, cal, log, r, dk) {
+    var m = monday(dk), need = [], done = {};
+    for (var i = 0; i < 7; i++) {
+      var d = addDays(m, i), p = sessionOf(r, d, log);
+      if (!p || !isStrength(p.s)) continue;
+      var D = dueFor(cfg, cal, log, d).filter(function (x) { return x.r === r; })[0];
+      var ok = D && status(D, log, d).complete;
+      if (ok) { done[p.id] = 1; if (d === addDays(dk, -1)) return []; }
+      else if (d < dk && d >= (r.from || "")) need.push({ dk: d, id: p.id });
+    }
+    return need.filter(function (x) { return !done[x.id]; });
+  }
+
   // 알림 시각 판정: 정한 시각부터 150분 안, 그날 그 칸을 아직 안 보냈으면 보낸다
   function dueSlots(cfg, sent, ts) {
     var dk = dkey(ts), m = nowMin(ts), out = [];
@@ -232,7 +308,8 @@
 
   return {
     WD: WD, dkey: dkey, wday: wday, addDays: addDays, nowMin: nowMin, hm: hm, label: label,
-    subjById: subjById, majorsOn: majorsOn, majorSource: majorSource, sessionOf: sessionOf,
+    subjById: subjById, majorsOn: majorsOn, majorSource: majorSource, sessionOf: sessionOf, isStrength: isStrength, rampOn: rampOn, monday: monday,
+    parseReps: parseReps, estimate: estimate, exHistory: exHistory, advice: advice, missed: missed, exText: exText,
     dueFor: dueFor, todosOn: todosOn, status: status, summary: summary, nOf: nOf,
     mergeLog: mergeLog, mergeState: mergeState, freshenSums: freshenSums, exName: exName,
     planText: planText, leftText: leftText, dueSlots: dueSlots, shortSubj: shortSubj

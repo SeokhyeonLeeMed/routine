@@ -28,7 +28,7 @@
       window.RT_LIB = d.lib; window.RT_DEFAULTS = d.defaults; window.RT_STORE = d.store;
       if (remember) { try { localStorage.setItem(KEYSTORE, b64(raw)); } catch (e) {} }
       app.innerHTML = "";
-      return loadScript("core.js?v=" + meta.v).then(function () { return loadScript("app.js?v=" + meta.v); });
+      return loadScript("core.js?v=" + meta.v).then(function () { return loadScript("figure.js?v=" + meta.v); }).then(function () { return loadScript("app.js?v=" + meta.v); });
     });
   }
   function form(msg) {

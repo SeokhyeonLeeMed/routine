@@ -1,7 +1,7 @@
 // 매일 알림 보내기 (의존성 없음, Node 18+)
 //   GitHub Actions: .github/push.mjs로 복사되어 remind.yml이 15분마다 돌린다(저장소 루트의 core.js를 같이 쓴다).
 //   로컬 시험:      node _tools/push.mjs            (_secret/store.json·vapid.json 사용)
-//                   FORCE=plan|left node _tools/push.mjs   → 시각과 상관없이 지금 한 번 보낸다(보낸 기록은 남기지 않음)
+//                   FORCE=plan|left|ex node _tools/push.mjs   → 시각과 상관없이 지금 한 번 보낸다(보낸 기록은 남기지 않음)
 // 서버 접근은 이 사이트 전용 저장 계정(routine-site)으로만 한다 — 관리 키를 쓰지 않는다.
 // 흐름: 로그인 → routine/state.json(설정·체크)·push.json(구독·보낸 기록)·calendar.json 읽기
 //      → core.dueSlots로 지금 보낼 칸 고르기 → 문구 만들기(core.planText / leftText) → 구독마다 암호화(aes128gcm)해 보내기
@@ -40,7 +40,7 @@ let pr = await row("routine/push.json");
 const subs = (pr && pr.data && pr.data.subs) || [];
 const now = Date.now(), dk = C.dkey(now);
 
-const slots = FORCE ? [{ id: "force", mode: FORCE === "left" ? "left" : "plan" }] : C.dueSlots(cfg, pr && pr.data && pr.data.sent, now);
+const slots = FORCE ? [{ id: "force", mode: FORCE === "left" || FORCE === "ex" ? FORCE : "plan" }] : C.dueSlots(cfg, pr && pr.data && pr.data.sent, now);
 if (!slots.length) { console.log(`${dk} ${String(Math.floor(C.nowMin(now) / 60)).padStart(2, "0")}:${String(C.nowMin(now) % 60).padStart(2, "0")} — 지금 보낼 알림 없음`); process.exit(0); }
 
 const key = crypto.createPrivateKey({ key: jwk, format: "jwk" });
@@ -68,9 +68,9 @@ function encrypt(sub, text) {
 
 let bad = 0; const gone = new Set(), sentNow = [];
 for (const s of slots) {
-  const body = s.mode === "plan" ? C.planText(cfg, cal, log, dk) : C.leftText(cfg, cal, log, dk);
-  if (s.mode === "left" && !body) { console.log(`[${s.id}] 오늘 루틴을 다 해서 보내지 않음`); sentNow.push(s.id); continue; }
-  const msg = JSON.stringify({ title: s.mode === "plan" ? "오늘의 루틴" : "남은 루틴이 있습니다", body, url: "./", tag: "routine-" + s.id });
+  const body = s.mode === "plan" ? C.planText(cfg, cal, log, dk) : s.mode === "ex" ? C.exText(cfg, cal, log, dk) : C.leftText(cfg, cal, log, dk);
+  if (s.mode !== "plan" && !body) { console.log(`[${s.id}] ${s.mode === "ex" ? "근력 날이 아니거나 이미 끝내서" : "오늘 루틴을 다 해서"} 보내지 않음`); sentNow.push(s.id); continue; }
+  const msg = JSON.stringify({ title: s.mode === "plan" ? "오늘의 루틴" : s.mode === "ex" ? "운동할 시간입니다" : "남은 루틴이 있습니다", body, url: "./", tag: "routine-" + s.id });
   console.log(`[${s.id}] ${body}`);
   if (!subs.length) { console.log("  구독 없음 — 보낼 곳이 없습니다."); sentNow.push(s.id); continue; }
   for (const sub of subs) {

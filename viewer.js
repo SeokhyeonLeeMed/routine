@@ -7,6 +7,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { OrbitControls } from "./vendor/OrbitControls.js";
 
 let MODEL = null;
+const VIEWOF = {};
 function loadModel() {
   if (!MODEL) {
     const base = new URL("model/", document.baseURI);
@@ -42,7 +43,13 @@ function decode(info, buf) {
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
     g.computeVertexNormals();
-    out[k] = { geo: g, parts: I.parts, idx, triPart, pos, nrm: g.getAttribute("normal").array };
+    // 부위마다 상자: 누른 곳을 찾을 때 상자에 안 맞는 부위는 삼각형을 보지 않는다
+    const boxes = I.parts.map((p) => {
+      const b = new THREE.Box3(), t = new THREE.Vector3();
+      for (let v = p[2] * 3; v < (p[2] + p[3]) * 3; v += 3) b.expandByPoint(t.set(pos[v], pos[v + 1], pos[v + 2]));
+      return b;
+    });
+    out[k] = { boxes, geo: g, parts: I.parts, idx, triPart, pos, nrm: g.getAttribute("normal").array };
   }
   return out;
 }
@@ -100,8 +107,11 @@ export async function mount(el, opts) {
   const lib = opts.lib, owners = ownerMap(lib);
   el.innerHTML = "";
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false, powerPreference: "high-performance" });
+  // 멈춰 있을 때는 선명하게(최대 2배), 돌리는 동안은 낮은 해상도로 그린다. 그래도 느린 기기면 더 낮춘다(slow)
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  let slow = Math.min(DPR, 1.25), nowDpr = DPR, sharpT = 0;
+  renderer.setPixelRatio(DPR);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   el.appendChild(renderer.domElement);
   const scene = new THREE.Scene();
@@ -119,11 +129,11 @@ export async function mount(el, opts) {
     pri: cssVar(el, "--m-pri", "#e5383b"), sec: cssVar(el, "--m-sec", "#f4a259"),
     base: cssVar(el, "--m-base", "#cfc4bb"), bone: cssVar(el, "--m-bone", "#efe9de"),
   };
-  const mat = (c, extra) => new THREE.MeshStandardMaterial(Object.assign({ color: new THREE.Color(c), roughness: 0.62, metalness: 0, side: THREE.DoubleSide }, extra || {}));
+  const mat = (c, extra) => new THREE.MeshLambertMaterial(Object.assign({ color: new THREE.Color(c), side: THREE.DoubleSide }, extra || {}));
   const mats = {
     pri: mat(C.pri, { emissive: new THREE.Color(C.pri), emissiveIntensity: 0.18 }),
     sec: mat(C.sec, { emissive: new THREE.Color(C.sec), emissiveIntensity: 0.1 }),
-    base: mat(C.base), bone: mat(C.bone, { roughness: 0.8 }),
+    base: mat(C.base), bone: mat(C.bone),
   };
   const shared = (src) => {
     const g = new THREE.BufferGeometry();
@@ -160,17 +170,28 @@ export async function mount(el, opts) {
 
   let raf = 0, alive = true, xray = false, autoX = false, frame = null;
   function render() { renderer.render(scene, camera); }
+  function dpr(v) { if (v === nowDpr) return; nowDpr = v; renderer.setPixelRatio(v); }
+  // 움직이는 동안 낮은 해상도, 멈추고 0.15초 뒤 선명하게 한 번
+  function sharpen() { clearTimeout(sharpT); sharpT = setTimeout(() => { if (!alive || dragging) return; dpr(DPR); render(); }, 150); }
+  let lastF = 0, heavy = 0;
   function loop() {
     raf = 0;
     if (!alive) return;
-    const moved = controls.update();
+    const moving = controls.update();
+    if (moving || dragging) {
+      dpr(slow);
+      // 프레임 간격이 계속 길면(초당 30장 아래) 돌릴 때 해상도를 한 단계 더 낮춘다
+      const now = performance.now(), gap = now - lastF; lastF = now;
+      if (gap > 34 && gap < 250) { if (++heavy > 6 && slow > 0.75) { slow = Math.max(0.75, slow * 0.8); heavy = 0; } } else heavy = 0;
+      sharpen();
+    }
     render();
-    if (moved || dragging) raf = requestAnimationFrame(loop);
+    if (moving) kick();
   }
   function kick() { if (!raf) raf = requestAnimationFrame(loop); }
   let dragging = false;
   controls.addEventListener("start", () => { dragging = true; kick(); });
-  controls.addEventListener("end", () => { dragging = false; kick(); });
+  controls.addEventListener("end", () => { dragging = false; kick(); sharpen(); });
   controls.addEventListener("change", kick);
 
   function size() {
@@ -213,19 +234,24 @@ export async function mount(el, opts) {
   const RW = 96, RH = 120;
   let probe = null;
   function bestView(target, box) {
-    if (!probe) probe = { rt: new THREE.WebGLRenderTarget(RW, RH), buf: new Uint8Array(RW * RH * 4), white: new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }), black: new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide }), cam: new THREE.PerspectiveCamera(30, RW / RH, 0.05, 20) };
+    if (!probe) probe = { rt: new THREE.WebGLRenderTarget(RW * VIEWS.length, RH), buf: new Uint8Array(RW * VIEWS.length * RH * 4), white: new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }), black: new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide }), cam: new THREE.PerspectiveCamera(30, RW / RH, 0.05, 20) };
     const saved = {}, vis = {};
     for (const k in meshes) { saved[k] = meshes[k].material; vis[k] = meshes[k].visible; meshes[k].material = k === target ? probe.white : probe.black; }
     if (xray) meshes.base.visible = false; // 투시 중이면 겉근육은 가리지 않는다
     const cc = new THREE.Color(); renderer.getClearColor(cc); const ca = renderer.getClearAlpha();
     renderer.setClearColor(0x000000, 1);
-    const sc = VIEWS.map(([az, bias]) => {
+    // 8방향을 한 그림에 나란히 그리고 한 번만 읽는다(읽을 때마다 GPU가 끝나기를 기다리므로)
+    renderer.setRenderTarget(probe.rt); renderer.clear();
+    VIEWS.forEach(([az], i) => {
       place(probe.cam, az, box);
-      renderer.setRenderTarget(probe.rt); renderer.clear(); renderer.render(scene, probe.cam);
-      renderer.readRenderTargetPixels(probe.rt, 0, 0, RW, RH, probe.buf);
-      let n = 0; for (let i = 0; i < probe.buf.length; i += 4) if (probe.buf[i] > 127) n++;
-      return n * bias;
+      probe.rt.viewport.set(i * RW, 0, RW, RH); renderer.setRenderTarget(probe.rt);
+      renderer.autoClear = false; renderer.render(scene, probe.cam);
     });
+    renderer.autoClear = true;
+    renderer.readRenderTargetPixels(probe.rt, 0, 0, RW * VIEWS.length, RH, probe.buf);
+    const sc = VIEWS.map(() => 0);
+    for (let i = 0, px = 0; i < probe.buf.length; i += 4, px++) if (probe.buf[i] > 127) sc[((px % (RW * VIEWS.length)) / RW) | 0]++;
+    VIEWS.forEach(([, bias], i) => { sc[i] *= bias; });
     renderer.setRenderTarget(null); renderer.setClearColor(cc, ca);
     for (const k in meshes) { meshes[k].material = saved[k]; meshes[k].visible = vis[k]; }
     let best = 0; sc.forEach((s, d) => { if (s > sc[best]) best = d; });
@@ -243,6 +269,27 @@ export async function mount(el, opts) {
 
   // 누르면(끌지 않고) 그 부위 이름
   const ray = new THREE.Raycaster();
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), D = new THREE.Vector3(), H = new THREE.Vector3();
+  let cls = null;
+  function pick() {
+    let best = null, bd = Infinity;
+    for (const k of ["m", "b"]) {
+      const G = M[k];
+      for (let i = 0; i < G.parts.length; i++) {
+        if (k === "m" && xray && !cls[i]) continue; // 투시 중에는 반투명한 겉근육을 지나친다
+        const e = ray.ray.intersectBox(G.boxes[i], H);
+        if (!e || (!G.boxes[i].containsPoint(ray.ray.origin) && e.distanceTo(ray.ray.origin) > bd)) continue;
+        const p = G.parts[i];
+        for (let t = p[4] * 3; t < (p[4] + p[5]) * 3; t += 3) {
+          A.fromArray(G.pos, G.idx[t] * 3); B.fromArray(G.pos, G.idx[t + 1] * 3); D.fromArray(G.pos, G.idx[t + 2] * 3);
+          if (!ray.ray.intersectTriangle(A, B, D, false, H)) continue;
+          const d = H.distanceTo(ray.ray.origin);
+          if (d < bd) { bd = d; best = { k, i }; }
+        }
+      }
+    }
+    return best;
+  }
   let downAt = null;
   renderer.domElement.addEventListener("pointerdown", (e) => { downAt = [e.clientX, e.clientY]; });
   renderer.domElement.addEventListener("pointerup", (e) => {
@@ -251,10 +298,9 @@ export async function mount(el, opts) {
     const r = renderer.domElement.getBoundingClientRect();
     const p = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(p, camera);
-    const targets = [meshes.pri, meshes.sec].concat(xray ? [] : [meshes.base]).concat([meshes.bone]);
-    const hit = ray.intersectObjects(targets, false)[0];
+    const hit = pick();
     if (!hit) { tag.hidden = true; return; }
-    const ud = hit.object.userData, part = (ud.kind === "b" ? M.b : M.m).parts[ud.tri[hit.faceIndex]];
+    const ud = { kind: hit.k }, part = M[hit.k].parts[hit.i];
     const own = ud.kind === "m" ? owners[part[0]] : null;
     const reg = own ? lib.muscles[own].en : null;
     const nm = partLabel(part);
@@ -266,7 +312,7 @@ export async function mount(el, opts) {
   function set(o) {
     const pri = resolve(lib, o.primary), sec = resolve(lib, o.secondary);
     pri.forEach((n) => sec.delete(n));
-    const P = M.m.parts, cls = new Uint8Array(P.length); // 0 base, 1 pri, 2 sec
+    const P = M.m.parts; cls = new Uint8Array(P.length); // 0 base, 1 pri, 2 sec
     P.forEach((p, i) => { cls[i] = pri.has(p[0]) ? 1 : sec.has(p[0]) ? 2 : 0; });
     const cnt = [0, 0, 0];
     P.forEach((p, i) => { cnt[cls[i]] += p[5]; });
@@ -293,7 +339,10 @@ export async function mount(el, opts) {
     autoX = mostlyDeep(lib, o.primary && o.primary.length ? o.primary : o.secondary);
     setX(o.xray != null ? o.xray : autoX);
     frame = box.isEmpty() ? null : box;
-    curAz = frame ? bestView(cnt[1] ? "pri" : "sec", o.focus === false ? null : frame) : 0;
+    // 한 번 고른 방향은 기억한다(같은 근육을 다시 누르면 계산하지 않음)
+    const vk = (xray ? "x" : "") + [...(cnt[1] ? pri : sec)].join("|");
+    if (frame && VIEWOF[vk] == null) VIEWOF[vk] = bestView(cnt[1] ? "pri" : "sec", o.focus === false ? null : frame);
+    curAz = frame ? VIEWOF[vk] : 0;
     look(curAz, o.focus === false ? null : frame);
     tag.hidden = true;
   }
@@ -303,7 +352,7 @@ export async function mount(el, opts) {
   return {
     set,
     dispose() {
-      alive = false;
+      alive = false; clearTimeout(sharpT);
       if (raf) cancelAnimationFrame(raf);
       ro.disconnect(); controls.dispose();
       if (probe) { probe.rt.dispose(); probe.white.dispose(); probe.black.dispose(); }
