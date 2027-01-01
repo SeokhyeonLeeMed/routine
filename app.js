@@ -22,6 +22,7 @@
     right: SVG('<path d="M9 6l6 6-6 6"/>'),
     today: SVG('<rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/><path d="M8.5 14.5l2 2 4-4"/>'),
     ex: SVG('<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>'),
+    clock: SVG('<circle cx="12" cy="13" r="8"/><path d="M12 8.5V13l3 2M9.5 2.5h5"/>'),
     chart: SVG('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
     gear: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
     up: SVG('<path d="M6 15l6-6 6 6"/>'), down: SVG('<path d="M6 9l6 6 6-6"/>'),
@@ -79,6 +80,12 @@
       c.mig.plan2027 = 1; ch = true;
     }
     if (!c.exLv) { c.exLv = {}; ch = true; }
+    // 2027-01-01 사용자 지시: 무릎 대고 하는 푸시업 단계를 없앰 → 그 뒤 단계 번호를 하나씩 당김
+    if (!c.mig.noKnee) {
+      if (c.exLv.pushup > 2) c.exLv.pushup--;
+      if (c.exLv.close_pushup > 1) c.exLv.close_pushup--;
+      c.mig.noKnee = 1; ch = true;
+    }
     return ch;
   }
   migrate(ST.cfg);
@@ -135,7 +142,13 @@
       .then(function (j) { AUTH = { at: j.access_token, rt: j.refresh_token, exp: j.expires_at || Math.floor(Date.now() / 1000) + (j.expires_in || 3600) }; lsSet("rt_auth", AUTH); return AUTH.at; });
   }
   function login() { return authPost("password", { email: STORE.email, password: STORE.password }); }
+  // 두 기록(루틴·공부)을 함께 맞출 때 로그인을 한 번만 한다
+  var TOKP = null;
   function token(force) {
+    if (!TOKP) { TOKP = token1(force); var end = function () { TOKP = null; }; TOKP.then(end, end); }
+    return TOKP;
+  }
+  function token1(force) {
     if (!force && AUTH && AUTH.exp > Date.now() / 1000 + 90) return Promise.resolve(AUTH.at);
     if (AUTH && AUTH.rt) return authPost("refresh_token", { refresh_token: AUTH.rt }).catch(login);
     return login();
@@ -158,6 +171,7 @@
   }
   function chip(s, msg) {
     SY.state = s;
+    if (s === "ok" && STUDY && STUDY.state() !== "ok") s = STUDY.state(); // 공부 기록이 아직 안 올라갔으면 그것을 보인다
     var el = document.getElementById("sync"); if (!el) return;
     el.hidden = !STORE;
     var t = SY.last ? new Date(SY.last) : null;
@@ -194,7 +208,7 @@
       return readRow(P.cal).then(function (row) { if (row && row.data) { CAL = row.data; lsSet("rt_cal", CAL); } });
     }).then(function () {
       SY.dirty = false; SY.last = Date.now(); chip("ok");
-      if (JSON.stringify(ST) !== before && !EDITING) rerender();
+      if (JSON.stringify(ST) !== before) redrawSoon();
     }).catch(function (e) {
       chip("err", "저장하지 못했습니다: " + (e && e.message || e) + " — 연결되면 다시 시도합니다.");
       clearTimeout(SY.timer); SY.timer = setTimeout(syncNow, 20000);
@@ -203,7 +217,7 @@
       if (SY.again) { SY.again = false; syncNow(); }
     });
   }
-  document.addEventListener("visibilitychange", function () { if (STORE && document.visibilityState === "visible") syncNow(); else if (STORE && SY.dirty) syncNow(); });
+  document.addEventListener("visibilitychange", function () { if (STORE && document.visibilityState === "visible") { syncNow(); STUDY.sync(); } else if (STORE && SY.dirty) syncNow(); });
 
   // ---------- 틀 ----------
   var EDITING = false, VIEWER = null, CUR = { dk: null };
@@ -213,10 +227,11 @@
     '<nav class="tabs" id="tabs"><div class="wrap">' +
     '<a href="#/" data-tab="today">' + ICON.today + "오늘</a>" +
     '<a href="#/plan" data-tab="plan">' + ICON.ex + "운동</a>" +
+    '<a href="#/study" data-tab="study">' + ICON.clock + "공부</a>" +
     '<a href="#/history" data-tab="history">' + ICON.chart + "기록</a>" +
     '<a href="#/settings" data-tab="settings">' + ICON.gear + "설정</a></div></nav>";
   var main = document.getElementById("main");
-  document.getElementById("sync").onclick = function () { syncNow(); };
+  document.getElementById("sync").onclick = function () { syncNow(); STUDY.sync(); };
   chip(SY.state);
   var BACK = null;
   document.getElementById("backBtn").onclick = function () { if (BACK) location.hash = BACK; else history.back(); };
@@ -229,19 +244,28 @@
     document.querySelectorAll("#tabs a").forEach(function (a) { a.classList.toggle("on", a.dataset.tab === tab); });
     document.title = title === "오늘" ? "루틴 점검" : title + " · 루틴 점검";
   }
-  function toast(msg, ms) {
+  function toast(msg, ms, act, fn) {
+    document.querySelectorAll(".toast").forEach(function (x) { x.remove(); });
     var t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
+    if (act) { var b = document.createElement("button"); b.type = "button"; b.textContent = act; b.onclick = function () { t.remove(); fn(); }; t.appendChild(b); }
     setTimeout(function () { t.remove(); }, ms || 2600);
   }
 
   // ---------- 길 ----------
   var keep = false;
   function rerender() { keep = true; route(); }
+  // 서버에서 새 기록이 왔을 때: 열린 창이 있거나 글을 적는 중이면 지우지 않고, 창을 닫을 때 다시 그린다
+  var LATE = false;
+  function redrawSoon() {
+    var a = document.activeElement, typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && main.contains(a) && !/^(checkbox|radio)$/.test(a.type);
+    if (EDITING) return;
+    if (SHEET || typing) LATE = true; else rerender();
+  }
   window.addEventListener("hashchange", function () { route(); });
   function route() {
     var sy = window.scrollY;
     closeViewer(); closeSheet(); leaveGo();
-    EDITING = false;
+    EDITING = false; LATE = false;
     var h = location.hash.replace(/^#\/?/, ""), q = h.split("?"), p = q[0].split("/").map(decodeURIComponent);
     var qs = new URLSearchParams(q[1] || "");
     document.body.dataset.view = p[0] && p[0] !== "day" ? p[0] : "today";
@@ -254,6 +278,7 @@
       else if (p[0] === "session") viewSession(p[1], p[2]);
       else if (p[0] === "muscles") viewMuscles();
       else if (p[0] === "muscle") viewMuscle(p[1]);
+      else if (p[0] === "study") STUDY.view(p[1], p[2]);
       else if (p[0] === "history") viewHistory(p[1]);
       else if (p[0] === "settings") viewSettings();
       else if (p[0] === "subjects") viewSubjects();
@@ -338,6 +363,7 @@
       h += "</section>";
     });
     if (!due.length && !cfg().routines.some(function (r) { return r.when && r.when.type === "major"; })) h += '<div class="card"><p class="muted">루틴이 없습니다. 설정에서 추가하거나 아래에 이날 할 일을 적어 주십시오.</p></div>';
+    h += STUDY.todayCard(dk, dk === today);
     // 이날만 하는 할 일: 이름표 없는 것·직접 지은 이름표는 여기, 분류를 고른 것은 그 분류 카드 안
     var Os = due.filter(function (D) { return D.r.cat === "_todo"; });
     h += '<section class="cat tdbox" data-tone="etc">' + (Os.length ? '<div class="rt">' + todoRows(Os, dk, true) + "</div>" : "") +
@@ -546,6 +572,7 @@
     return h + "</div>";
   }
   function onTodayClick(e) {
+    if (STUDY.onClick(e)) return;
     var b = e.target.closest("[data-act]"); if (!b) return;
     var dk = CUR.dk, act = b.dataset.act;
     if (act === "major") { majorSheet(dk); return; }
@@ -580,7 +607,7 @@
     closeSheet();
     SHEET = document.createElement("div"); SHEET.className = "sheet-bg";
     SHEET.innerHTML = '<div class="sheet" role="dialog">' + html + "</div>";
-    SHEET.addEventListener("click", function (e) { if (e.target === SHEET) closeSheet(); });
+    SHEET.addEventListener("click", function (e) { if (e.target === SHEET) { closeSheet(); if (LATE) rerender(); } });
     document.body.appendChild(SHEET);
     bind(SHEET);
   }
@@ -1047,7 +1074,7 @@
         return '<div class="bar" style="--tone:var(--school)"><span>' + esc(C.shortSubj(b[2] || k)) + '</span><div class="track"><div class="fill" style="width:' + Math.round(b[0] / b[1] * 100) + '%"></div></div><span class="v">' + b[0] + "/" + b[1] + "</span></div>";
       }).join("") + "</div>";
     }
-    h += "</div></div>";
+    h += "</div></div>" + STUDY.historyCard();
     main.innerHTML = h;
     main.onclick = null;
   }
@@ -1059,6 +1086,7 @@
     var c = cfg(), h = "";
     h += '<div class="sec-t">알림</div><div class="card list" style="padding:4px 16px"><a class="li" href="#/notify"><div class="grow"><div class="t">매일 알림</div><div class="h">' +
       (c.notify.on ? c.notify.slots.map(function (s) { return s.t + " " + ({ plan: "오늘 할 것", ex: "운동" }[s.mode] || "남은 것"); }).join(" · ") : "꺼짐") + "</div></div>" + ICON.chev + "</a></div>";
+    h += '<div class="sec-t">공부 시간</div><div class="card list" style="padding:4px 16px"><a class="li" href="#/study/setup"><div class="grow"><div class="t">과목과 하루 목표</div><div class="h">음악 사이트 집중 타이머와 함께 씁니다</div></div>' + ICON.chev + "</a></div>";
     h += '<div class="sec-t">시간표</div><div class="card list" style="padding:4px 16px"><a class="li" href="#/subjects"><div class="grow"><div class="t">전공 과목과 요일</div><div class="h">' +
       c.subjects.filter(function (s) { return s.study; }).map(function (s) { return C.shortSubj(s.name) + " " + s.days.map(function (d) { return C.WD[d]; }).join(""); }).join(" · ") + "</div></div>" + ICON.chev + "</a></div>";
     h += '<div class="sec-t">루틴</div>';
@@ -1384,9 +1412,20 @@
     });
   }
 
+  // ---------- 공부 시간 (study.js) ----------
+  var STUDY = window.RT_STUDY.make({
+    esc: esc, uid: uid, lsGet: lsGet, lsSet: lsSet, ICON: ICON, main: main, setTop: setTop, sheet: sheet, closeSheet: closeSheet, toast: toast, rerender: rerender,
+    chip: function () { chip(SY.state); }, readRow: STORE && readRow, writeRow: STORE && writeRow, remote: !!STORE, path: STORE && STORE.studyPath || "study/log.json",
+    timerUrl: "https://seokhyeonleemed.github.io/music/",
+    redraw: function () { if (/^(today|study|history)$/.test(document.body.dataset.view)) redrawSoon(); } // 공부 시간이 보이는 화면만
+  });
+
   // ---------- 시작 ----------
   route();
-  if (STORE) syncNow();
+  if (STORE) {
+    syncNow(); STUDY.sync();
+    setInterval(function () { if (document.visibilityState === "visible") STUDY.sync(); }, 300000);
+  }
   // 날짜가 바뀌면(자정을 넘겨 켜 둔 경우) 오늘 화면을 새로 그린다
   var lastDay = C.dkey();
   setInterval(function () { var d = C.dkey(); if (d !== lastDay) { lastDay = d; if (!EDITING && (!location.hash || location.hash === "#/")) rerender(); } }, 60000);
